@@ -94,7 +94,7 @@ public:
     pitch_cmd_us = 0.0f;
   }
 
-  void update(const RCState &rc, const IMUState &imu, const GPSState &gps, const BaroState &baro, float dt) {
+  void update(const RCState &rc, const IMUState &imu, const GPSState &gps, const BaroState &baro, float dt, bool launched) {
     // Kunci ketinggian aktual saat ini ketika pilot baru saja masuk ke Mode ALT_HOLD dengan Barometer aktif
     bool alt_hold_active = (rc.mode == MODE_ALT_HOLD && baro.connected);
     if (alt_hold_active && !prev_alt_hold_active_) {
@@ -196,8 +196,10 @@ public:
       target_pitch_rate_dps = rc.pitch_norm * MAX_PITCH_RATE_DPS;
     }
 
-    // Aktifkan Integral hanya saat motor Armed dan terbang (atau saat mode RTH)
-    bool flying = rc.armed && (rc.throttle_norm > 0.15f || rc.mode == MODE_RTH);
+    // Aktifkan Integral hanya saat Armed, SUDAH LAUNCH, dan terbang bertenaga (atau mode RTH).
+    // Sebelum launch (pesawat masih dipegang dengan motor menyala) integral TIDAK boleh menumpuk,
+    // agar servo netral saat pesawat dilepas (lihat launch.h).
+    bool flying = rc.armed && launched && (rc.throttle_norm > 0.15f || rc.mode == MODE_RTH);
 
     // INNER LOOP (Rate PID):
     roll_cmd_us  = roll_pid.compute(target_roll_rate_dps,   imu.gyro_roll_dps,  dt, flying);

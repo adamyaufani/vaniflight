@@ -27,7 +27,7 @@
 #include <Arduino.h>
 
 // [Since v0.5.0 - 2026-10-26] Identitas Versi Firmware Resmi
-#define FW_VERSION_STR        "v0.5.1"
+#define FW_VERSION_STR        "v0.5.2"
 #define FW_RELEASE_DATE       "2026-12-02"
 
 // ============================================================================
@@ -326,6 +326,15 @@
 #define AHRS_CENTRIP_MAX_SPEED_MPS 45.0f   // Batas atas kecepatan yang dipakai kompensasi
 #define AHRS_ASSUMED_AIRSPEED_MPS  14.0f   // Perkiraan kecepatan jelajah wing (tanpa GPS)
 #define AHRS_ACC_MAX_ERR_G         0.20f   // Abaikan koreksi accelerometer jika |a| menyimpang > 0.2 g
+
+// Deteksi Launch (lihat launch.h). Sebelum launch terdeteksi (pesawat masih di tangan):
+// - Integral PID ditahan (tidak menumpuk saat pesawat dipegang dengan motor menyala)
+// - Asumsi kecepatan AHRS tidak dipakai (gerakan pilot tidak dibaca sebagai kemiringan palsu)
+// Launch terdeteksi jika SALAH SATU terpenuhi selama ARMED:
+#define LAUNCH_ACCEL_G             1.8f    // 1. Lonjakan akselerasi lemparan (|a| >= 1.8 g) ...
+#define LAUNCH_ACCEL_MS            40UL    //    ... bertahan minimal 40 ms (getaran motor tidak lolos)
+#define LAUNCH_GPS_SPEED_MPS       5.0f    // 2. Kecepatan GPS >= 5 m/s (takeoff landasan / bungee)
+#define LAUNCH_THROTTLE_FALLBACK_MS 5000UL // 3. Cadangan: gas > 15% terus-menerus selama 5 detik
 
 // ============================================================================
 // 6. KONFIGURASI TWIN-MOTOR DIFFERENTIAL THRUST (TAILSITTER / TWIN MOTOR)

@@ -83,6 +83,16 @@ Apabila pengujian dilakukan di dalam ruangan atau penerbangan hendak dilakukan t
 1. **Melalui Web Configurator atau CLI:** Tekan tombol **Bypass GPS/Tilt** pada tab *Setup* (atau kirim perintah `a` pada CLI), lalu simpan ke Flash dengan perintah `w` apabila ingin bersifat permanen.
 2. **Melalui Sakelar Pemancar di Lapangan:** Jika penolakan *arming* hanya disebabkan oleh `NO_GPS` atau `TILT` (sementara seluruh syarat wajib `NO_RC`, `THR_HIGH`, `BOOT_SW`, dan `RTH_SW` telah terpenuhi), gerakkan sakelar *arm* `SwB` (`ON` $\to$ `OFF` $\to$ `ON`) sebanyak dua kali dalam rentang waktu 2,5 detik untuk mengaktifkan *bypass* sementara pada sesi penerbangan tersebut.
 
+## Deteksi *Launch* (*Hand-Launch*)
+
+Selama pesawat ARMED tetapi masih dipegang, *firmware* menahan integral PID dan asumsi kecepatan AHRS agar servo tetap netral saat pesawat dilepas ([`flying_wing_fc/launch.h`](../flying_wing_fc/launch.h)). *Launch* dianggap terjadi apabila salah satu kondisi berikut terpenuhi:
+
+1. Lemparan menghasilkan akselerasi minimal `1,8 g` selama minimal `40 ms`.
+2. Kecepatan GPS mencapai minimal `5 m/s` (misalnya *takeoff* dari landasan atau *bungee*).
+3. Sebagai cadangan, *throttle* di atas `15%` terus-menerus selama `5 detik`.
+
+Lemparkan pesawat dengan tegas dan sayap datar. Hindari memegang pesawat dengan motor menyala lebih dari 5 detik sebelum dilempar.
+
 ## Perilaku *Failsafe* (Sinyal Radio Hilang)
 
 *Failsafe* aktif apabila tidak ada *frame* RC valid selama `500 ms` ([`flying_wing_fc/rc_input.h`](../flying_wing_fc/rc_input.h)). Selama *failsafe*, seluruh input stik diabaikan dan dinetralkan.

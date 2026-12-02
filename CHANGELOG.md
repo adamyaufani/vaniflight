@@ -1,11 +1,25 @@
 # Changelog — VaniFlight (Autonomous Flying Wing Flight Controller)
 
 > **Dokumen:** `CHANGELOG.md`
-> **Versi Dokumen:** `v0.5.1`
+> **Versi Dokumen:** `v0.5.2`
 > **Sejak Versi:** `v0.1.0 (2026-10-18)`
 > **Terakhir Diperbarui:** `2026-12-02`
 
 Semua perubahan penting pada arsitektur *firmware*, algoritma kendali, fitur keselamatan, dan dokumentasi dicatat di dokumen ini berdasarkan versi rilis.
+
+---
+
+## [`v0.5.2`] — 2026-12-02 (Perbaikan Pesawat Memuntir Saat Launch)
+
+### Diperbaiki
+- **Regresi v0.5.1: kemiringan palsu sebelum launch ([`flying_wing_fc.ino`](flying_wing_fc/flying_wing_fc.ino), [`launch.h`](flying_wing_fc/launch.h)):** Asumsi kecepatan jelajah 14 m/s pada kompensasi sentripetal aktif begitu ARMED, padahal pesawat masih di tangan. Akibatnya gerakan badan pilot terbaca sebagai sayap miring (simulasi: yaw 8 dps selama 3 detik menghasilkan roll palsu 11,3°), dan pesawat memuntir saat dilempar di mode ANGLE. Kini asumsi kecepatan hanya dipakai setelah launch terdeteksi; jika GPS fix, kecepatan GPS selalu diikuti.
+- **Integral PID ditahan sampai launch ([`pid.h`](flying_wing_fc/pid.h)):** Sebelumnya integral menumpuk saat pesawat dipegang dengan motor menyala (simulasi 3 detik: roll -13 µs / pitch -32 µs), sehingga servo tidak netral saat dilepas.
+- **Prioritas roll saat servo mentok ([`mixer.h`](flying_wing_fc/mixer.h)):** Pitch besar (misalnya tarik naik saat launch) membuat kedua servo mentok di batas yang sama, sehingga kendali roll hilang total. Kini koreksi roll dijamin muat dan porsi pitch dikecilkan secukupnya. Tanpa saturasi, hasil mixer identik dengan sebelumnya.
+- **Akumulator kalibrasi gyro otomatis kini selalu terinisialisasi ([`imu.h`](flying_wing_fc/imu.h))** walaupun IMU baru terdeteksi setelah *boot*.
+
+### Ditambahkan
+- **Detektor launch ([`launch.h`](flying_wing_fc/launch.h)):** Launch terdeteksi jika lonjakan akselerasi ≥ 1,8 g bertahan ≥ 40 ms (getaran motor tidak lolos), kecepatan GPS ≥ 5 m/s, atau (cadangan) gas > 15% terus-menerus selama 5 detik. Status di-reset saat DISARM.
+- Parameter: `LAUNCH_ACCEL_G`, `LAUNCH_ACCEL_MS`, `LAUNCH_GPS_SPEED_MPS`, `LAUNCH_THROTTLE_FALLBACK_MS`.
 
 ---
 

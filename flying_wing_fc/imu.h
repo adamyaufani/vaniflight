@@ -28,6 +28,7 @@
 struct IMUState {
   bool connected       = false;
   bool gyro_calibrated = false; // False -> arming diblokir (flag GYRO_CAL) sampai kalibrasi sukses
+  float accel_mag_g    = 1.0f;  // Besar akselerasi mentah (g), dipakai deteksi lemparan di launch.h
 
   // Laju putar sudut terfilter (derajat/detik)
   float gyro_roll_dps  = 0.0f;
@@ -217,6 +218,8 @@ private:
     float    sum_g[3], sum_a[3], min_g[3], max_g[3];
     uint16_t n;
 
+    GyroCalAccum() { reset(); } // Wajib terinisialisasi walau begin() belum memanggil reset()
+
     void reset() {
       for (uint8_t i = 0; i < 3; i++) {
         sum_g[i] = 0.0f; sum_a[i] = 0.0f;
@@ -314,6 +317,7 @@ public:
       return;
     }
     fail_count_ = 0;
+    state.accel_mag_g = sqrtf(ax * ax + ay * ay + az * az);
 
     // Kalibrasi gyro otomatis non-blocking jika kalibrasi saat boot gagal (pesawat tersenggol).
     // Hanya relevan saat DISARMED karena arming diblokir selama gyro_calibrated == false.

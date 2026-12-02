@@ -33,6 +33,7 @@
 #include "pid.h"
 #include "mixer.h"
 #include "autotrim.h"
+#include "launch.h"
 #include "beeper.h"
 #include "telemetry_cli.h"
 
@@ -55,6 +56,7 @@ GPSManager          gps;
 BaroManager         baro;
 BeeperManager       beeper;
 TelemetryCLI        cli;
+LaunchDetector      launch;
 
 uint32_t prev_loop_us  = 0;
 uint32_t last_blink_ms = 0;
@@ -155,22 +157,20 @@ void loop() {
   #endif
 
   // 2. Baca sensor IMU (Gyro + Accel) & hitung sudut Roll/Pitch dengan filter Madgwick.
-  //    Kecepatan untuk kompensasi sentripetal AHRS: kecepatan GPS jika fix, atau asumsi
-  //    kecepatan jelajah saat ARMED (estimasi kasar tetap jauh lebih baik daripada tanpa kompensasi).
-  float speed_hint_mps = 0.0f;
-  if (gps.state.fix_valid && (gps.state.speed_kmh / 3.6f) >= AHRS_CENTRIP_MIN_SPEED_MPS) {
-    speed_hint_mps = gps.state.speed_kmh / 3.6f;
-  } else if (rc.state.armed) {
-    speed_hint_mps = AHRS_ASSUMED_AIRSPEED_MPS;
-  }
-  imu.setSpeedHint(speed_hint_mps);
+  //    Kecepatan untuk kompensasi sentripetal AHRS: kecepatan GPS jika fix, atau asumsi kecepatan
+  //    jelajah HANYA setelah launch terdeteksi (saat masih dipegang = 0, lihat launch.h).
+  imu.setSpeedHint(ahrsSpeedHint(launch.launched, gps.state.fix_valid, gps.state.speed_kmh / 3.6f));
   imu.update(dt);
 
   // 3. Baca sinyal Receiver RC & evaluasi Pre-Arm Safety Check (menggunakan status GPS & IMU)
   rc.update(gps, imu.state);
 
+  // 3b. Deteksi launch (lemparan / takeoff). Sebelum launch: integral PID & asumsi kecepatan AHRS ditahan.
+  launch.update(rc.state.armed, rc.state.throttle_norm, imu.state.accel_mag_g,
+                gps.state.fix_valid, gps.state.speed_kmh / 3.6f);
+
   // 4. Hitung kendali PID (Manual / Acro / Angle Auto-Level / Alt-Hold / RTH)
-  pid.update(rc.state, imu.state, gps.state, baro.state, dt);
+  pid.update(rc.state, imu.state, gps.state, baro.state, dt, launch.launched);
 
   // 5. Update Servo AutoTrim & Auto-Level Trim (INAV Style via Switch B)
   autotrim.update(rc.state, imu.state, baro.state, pid, mixer, settings);

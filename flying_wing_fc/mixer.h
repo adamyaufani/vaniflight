@@ -120,6 +120,12 @@ public:
   // - Pitch positif (tarik stik ke belakang / nose up) -> kedua elevon naik bersama
   // - Roll positif (miring kanan) -> elevon kanan naik, elevon kiri turun
   void update(float roll_cmd_us, float pitch_cmd_us, const RCState &rc) {
+    // PRIORITAS ROLL SAAT SATURASI:
+    // Tanpa ini, jika pitch besar (misal tarik naik saat launch) kedua servo mentok di batas yang sama
+    // dan selisih kiri-kanan (= kendali roll) hilang total -> pesawat tidak bisa melawan muntir.
+    // Solusi: roll dijamin muat dulu, lalu porsi pitch dikecilkan secukupnya agar tidak ada servo mentok.
+    prioritizeRoll(roll_cmd_us, pitch_cmd_us);
+
     float left_mix  = (pitch_cmd_us - roll_cmd_us) * (float)servo_left_dir * servo_left_scale;
     float right_mix = (pitch_cmd_us + roll_cmd_us) * (float)servo_right_dir * servo_right_scale;
 
@@ -181,6 +187,38 @@ public:
   #else
     writeOutputs(out.servo_left_us, out.servo_right_us, out.motor_esc_us, out.motor_esc_us);
   #endif
+  }
+
+  // Skala roll (lalu pitch) agar keluaran kedua servo tetap di dalam [SERVO_MIN_US, SERVO_MAX_US].
+  // Setiap servo: offset = trim + f * (pitch -/+ roll), dengan f = arah * skala servo.
+  void prioritizeRoll(float &roll_us, float &pitch_us) const {
+    const float lo = (float)(SERVO_MIN_US - SERVO_CENTER_US);
+    const float hi = (float)(SERVO_MAX_US - SERVO_CENTER_US);
+    const float f_l = (float)servo_left_dir  * servo_left_scale;
+    const float f_r = (float)servo_right_dir * servo_right_scale;
+    const float t_l = (float)servo_left_trim_us;
+    const float t_r = (float)servo_right_trim_us;
+
+    // 1. Roll saja (pitch = 0): left = t_l - f_l*r*s, right = t_r + f_r*r*s
+    float s = 1.0f;
+    limitScale(-f_l * roll_us, t_l, lo, hi, s);
+    limitScale( f_r * roll_us, t_r, lo, hi, s);
+    roll_us *= s;
+
+    // 2. Pitch dengan roll tetap: left = (t_l - f_l*r) + f_l*p*k, right = (t_r + f_r*r) + f_r*p*k
+    float k = 1.0f;
+    limitScale(f_l * pitch_us, t_l - f_l * roll_us, lo, hi, k);
+    limitScale(f_r * pitch_us, t_r + f_r * roll_us, lo, hi, k);
+    pitch_us *= k;
+  }
+
+  // Perkecil skala k (0..1) agar lo <= base + a*k <= hi. Asumsi: base sudah di dalam rentang.
+  static void limitScale(float a, float base, float lo, float hi, float &k) {
+    if (a > 1e-6f) {
+      k = fminf(k, fmaxf(0.0f, (hi - base) / a));
+    } else if (a < -1e-6f) {
+      k = fminf(k, fmaxf(0.0f, (lo - base) / a));
+    }
   }
 
 private:
