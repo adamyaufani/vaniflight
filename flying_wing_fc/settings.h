@@ -95,6 +95,10 @@ inline void softwareJumpToDFU() {
   dfu_boot_magic = 0xDEADBEEFUL;
   NVIC_SystemReset();
 }
+
+inline void softwareEsp32Passthrough() {
+  Serial.println(F("\n[ESP32-BRIDGE] Fitur SerialPIO Passthrough khusus untuk RP2040."));
+}
 #elif defined(ARDUINO_ARCH_RP2040) || defined(TARGET_RP2040)
 #include <SerialPIO.h>
 

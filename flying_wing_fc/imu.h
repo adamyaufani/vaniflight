@@ -26,7 +26,8 @@
 #include "config.h"
 
 struct IMUState {
-  bool connected = false;
+  bool connected       = false;
+  bool gyro_calibrated = false; // False -> arming diblokir (flag GYRO_CAL) sampai kalibrasi sukses
 
   // Laju putar sudut terfilter (derajat/detik)
   float gyro_roll_dps  = 0.0f;
@@ -80,7 +81,8 @@ public:
       uint8_t who = readRegSPI(0x75);
       state.connected = (who != 0x00 && who != 0xFF);
       if (state.connected) {
-        calibrateGyro(400);
+        state.gyro_calibrated = calibrateGyro(GYRO_CAL_SAMPLES);
+        auto_cal_.reset();
         return true;
       }
       return false;
@@ -131,9 +133,22 @@ public:
 
       state.connected = true;
       fail_count_ = 0;
-      calibrateGyro(400);
+      // Jika gagal (pesawat tersenggol saat boot), gyro_calibrated = false -> arming diblokir,
+      // lalu update() mengulang kalibrasi otomatis begitu pesawat diam.
+      state.gyro_calibrated = calibrateGyro(GYRO_CAL_SAMPLES);
+      auto_cal_.reset();
       return true;
     #endif
+  }
+
+  // Kecepatan (m/s) untuk kompensasi gaya sentripetal AHRS. Panggil sebelum update() setiap siklus.
+  // 0 = tidak diketahui (kompensasi dimatikan).
+  void setSpeedHint(float speed_mps) {
+    if (!isfinite(speed_mps) || speed_mps < AHRS_CENTRIP_MIN_SPEED_MPS) {
+      speed_hint_mps_ = 0.0f;
+    } else {
+      speed_hint_mps_ = fminf(speed_mps, AHRS_CENTRIP_MAX_SPEED_MPS);
+    }
   }
 
   // Re-inisialisasi kilat (<1 ms, tanpa delay/kalibrasi ulang) jika I2C glitch karena arus servo
@@ -153,84 +168,24 @@ public:
   }
 
   // Kalibrasi offset gyro saat pesawat diam di tanah & selaraskan quaternion awal ke vektor gravitasi
-  bool calibrateGyro(uint16_t samples = 400) {
+  // Blocking (~2 ms per sampel): dipakai saat boot & perintah CLI [c] (hanya saat DISARMED).
+  bool calibrateGyro(uint16_t samples = GYRO_CAL_SAMPLES) {
     if (!state.connected) return false;
 
-    float sum_gx = 0.0f, sum_gy = 0.0f, sum_gz = 0.0f;
-    float sum_ax = 0.0f, sum_ay = 0.0f, sum_az = 0.0f;
-    float min_gx = 1e6f, max_gx = -1e6f;
-    float min_gy = 1e6f, max_gy = -1e6f;
-    float min_gz = 1e6f, max_gz = -1e6f;
-    uint16_t valid = 0;
-
+    GyroCalAccum acc;
+    acc.reset();
     for (uint16_t i = 0; i < samples; i++) {
       float ax, ay, az, gx, gy, gz;
       if (readRawScaled(ax, ay, az, gx, gy, gz)) {
-        if (!isnan(ax) && !isnan(ay) && !isnan(az) &&
-            !isnan(gx) && !isnan(gy) && !isnan(gz)) {
-          sum_gx += gx;
-          sum_gy += gy;
-          sum_gz += gz;
-          sum_ax += ax;
-          sum_ay += ay;
-          sum_az += az;
-          if (gx < min_gx) min_gx = gx;
-          if (gx > max_gx) max_gx = gx;
-          if (gy < min_gy) min_gy = gy;
-          if (gy > max_gy) max_gy = gy;
-          if (gz < min_gz) min_gz = gz;
-          if (gz > max_gz) max_gz = gz;
-          valid++;
-        }
+        acc.add(ax, ay, az, gx, gy, gz);
       }
       delay(2);
     }
 
-    if (valid < (samples / 2) || valid == 0) {
+    if (acc.n < (samples / 2) || acc.n == 0 || !acc.isStill()) {
       return false;
     }
-
-    // Tolak kalibrasi jika pesawat terguncang / digerakkan selama pengambilan sampel (> 20 dps peak-to-peak)
-    if ((max_gx - min_gx) > 20.0f || (max_gy - min_gy) > 20.0f || (max_gz - min_gz) > 20.0f) {
-      return false;
-    }
-
-    gyro_bias_x_ = sum_gx / (float)valid;
-    gyro_bias_y_ = sum_gy / (float)valid;
-    gyro_bias_z_ = sum_gz / (float)valid;
-
-    state.gyro_roll_dps  = 0.0f;
-    state.gyro_pitch_dps = 0.0f;
-    state.gyro_yaw_dps   = 0.0f;
-
-    // Selaraskan quaternion Madgwick langsung ke rata-rata vektor gravitasi agar tidak ada jeda konvergensi
-    float avg_ax = sum_ax / (float)valid;
-    float avg_ay = sum_ay / (float)valid;
-    float avg_az = sum_az / (float)valid;
-    float acc_norm = sqrtf(avg_ax * avg_ax + avg_ay * avg_ay + avg_az * avg_az);
-    if (acc_norm > 0.7f && acc_norm < 1.3f) {
-      float nx = avg_ax / acc_norm;
-      float ny = avg_ay / acc_norm;
-      float nz = avg_az / acc_norm;
-
-      float roll_rad  = atan2f(ny, nz);
-      float pitch_rad = atan2f(-nx, sqrtf(ny * ny + nz * nz));
-      float yaw_rad   = state.yaw_deg * DEG_TO_RAD;
-
-      float cr = cosf(0.5f * roll_rad),  sr = sinf(0.5f * roll_rad);
-      float cp = cosf(0.5f * pitch_rad), sp = sinf(0.5f * pitch_rad);
-      float cy = cosf(0.5f * yaw_rad),   sy = sinf(0.5f * yaw_rad);
-
-      q0_ = cr * cp * cy + sr * sp * sy;
-      q1_ = sr * cp * cy - cr * sp * sy;
-      q2_ = cr * sp * cy + sr * cp * sy;
-      q3_ = cr * cp * sy - sr * sp * cy;
-
-      float raw_roll  = roll_rad  * RAD_TO_DEG;
-      float raw_pitch = pitch_rad * RAD_TO_DEG;
-      state.roll_deg  = raw_roll  - state.roll_trim_deg;
-      state.pitch_deg = raw_pitch - state.pitch_trim_deg;
-    }
+    applyCalibration(acc);
     return true;
   }
 
@@ -256,6 +211,90 @@ public:
     return true;
   }
 
+private:
+  // Akumulator sampel kalibrasi gyro (dipakai versi blocking & versi otomatis non-blocking)
+  struct GyroCalAccum {
+    float    sum_g[3], sum_a[3], min_g[3], max_g[3];
+    uint16_t n;
+
+    void reset() {
+      for (uint8_t i = 0; i < 3; i++) {
+        sum_g[i] = 0.0f; sum_a[i] = 0.0f;
+        min_g[i] = 1e6f; max_g[i] = -1e6f;
+      }
+      n = 0;
+    }
+
+    void add(float ax, float ay, float az, float gx, float gy, float gz) {
+      if (isnan(ax) || isnan(ay) || isnan(az) || isnan(gx) || isnan(gy) || isnan(gz)) return;
+      const float g[3] = {gx, gy, gz};
+      const float a[3] = {ax, ay, az};
+      for (uint8_t i = 0; i < 3; i++) {
+        sum_g[i] += g[i];
+        sum_a[i] += a[i];
+        if (g[i] < min_g[i]) min_g[i] = g[i];
+        if (g[i] > max_g[i]) max_g[i] = g[i];
+      }
+      n++;
+    }
+
+    // Pesawat dianggap diam: variasi gyro kecil & gravitasi rata-rata ~1 g
+    bool isStill() const {
+      if (n == 0) return false;
+      for (uint8_t i = 0; i < 3; i++) {
+        if ((max_g[i] - min_g[i]) > GYRO_CAL_MAX_SPREAD_DPS) return false;
+      }
+      float ax = sum_a[0] / n, ay = sum_a[1] / n, az = sum_a[2] / n;
+      float norm = sqrtf(ax * ax + ay * ay + az * az);
+      return (norm > 0.85f && norm < 1.15f);
+    }
+  };
+
+  GyroCalAccum auto_cal_;
+  float        speed_hint_mps_ = 0.0f;
+
+  void applyCalibration(const GyroCalAccum &acc) {
+    const float n = (float)acc.n;
+    gyro_bias_x_ = acc.sum_g[0] / n;
+    gyro_bias_y_ = acc.sum_g[1] / n;
+    gyro_bias_z_ = acc.sum_g[2] / n;
+    state.gyro_calibrated = true;
+
+    state.gyro_roll_dps  = 0.0f;
+    state.gyro_pitch_dps = 0.0f;
+    state.gyro_yaw_dps   = 0.0f;
+
+    // Selaraskan quaternion Madgwick langsung ke rata-rata vektor gravitasi agar tidak ada jeda konvergensi
+    float avg_ax = acc.sum_a[0] / n;
+    float avg_ay = acc.sum_a[1] / n;
+    float avg_az = acc.sum_a[2] / n;
+    float acc_norm = sqrtf(avg_ax * avg_ax + avg_ay * avg_ay + avg_az * avg_az);
+    if (acc_norm > 0.7f && acc_norm < 1.3f) {
+      float nx = avg_ax / acc_norm;
+      float ny = avg_ay / acc_norm;
+      float nz = avg_az / acc_norm;
+
+      float roll_rad  = atan2f(ny, nz);
+      float pitch_rad = atan2f(-nx, sqrtf(ny * ny + nz * nz));
+      float yaw_rad   = state.yaw_deg * DEG_TO_RAD;
+
+      float cr = cosf(0.5f * roll_rad),  sr = sinf(0.5f * roll_rad);
+      float cp = cosf(0.5f * pitch_rad), sp = sinf(0.5f * pitch_rad);
+      float cy = cosf(0.5f * yaw_rad),   sy = sinf(0.5f * yaw_rad);
+
+      q0_ = cr * cp * cy + sr * sp * sy;
+      q1_ = sr * cp * cy - cr * sp * sy;
+      q2_ = cr * sp * cy + sr * cp * sy;
+      q3_ = cr * cp * sy - sr * sp * cy;
+
+      float raw_roll  = roll_rad  * RAD_TO_DEG;
+      float raw_pitch = pitch_rad * RAD_TO_DEG;
+      state.roll_deg  = raw_roll  - state.roll_trim_deg;
+      state.pitch_deg = raw_pitch - state.pitch_trim_deg;
+    }
+  }
+
+public:
   // Dipanggil setiap siklus utama (500 Hz)
   void update(float dt) {
     if (!state.connected) {
@@ -276,6 +315,20 @@ public:
     }
     fail_count_ = 0;
 
+    // Kalibrasi gyro otomatis non-blocking jika kalibrasi saat boot gagal (pesawat tersenggol).
+    // Hanya relevan saat DISARMED karena arming diblokir selama gyro_calibrated == false.
+    if (!state.gyro_calibrated) {
+      auto_cal_.add(ax, ay, az, gx, gy, gz);
+      if (auto_cal_.n >= GYRO_CAL_SAMPLES) {
+        if (auto_cal_.isStill()) {
+          applyCalibration(auto_cal_);
+          auto_cal_.reset();
+          return; // Attitude baru saja diselaraskan ke gravitasi
+        }
+        auto_cal_.reset(); // Masih bergerak -> ulangi jendela berikutnya
+      }
+    }
+
     // Kurangi offset bias hasil kalibrasi
     gx -= gyro_bias_x_;
     gy -= gyro_bias_y_;
@@ -286,13 +339,31 @@ public:
     state.gyro_pitch_dps = (1.0f - GYRO_LPF_ALPHA) * state.gyro_pitch_dps + GYRO_LPF_ALPHA * gy;
     state.gyro_yaw_dps   = (1.0f - GYRO_LPF_ALPHA) * state.gyro_yaw_dps   + GYRO_LPF_ALPHA * gz;
 
+    float gx_rad = state.gyro_roll_dps  * DEG_TO_RAD;
+    float gy_rad = state.gyro_pitch_dps * DEG_TO_RAD;
+    float gz_rad = state.gyro_yaw_dps   * DEG_TO_RAD;
+
+    // KOMPENSASI GAYA SENTRIPETAL (Fixed-Wing):
+    // Saat belok/menarik pitch, accelerometer membaca gravitasi + (omega x v). Tanpa koreksi,
+    // filter perlahan menganggap sayap datar saat loiter -> controller menambah bank -> spiral dive.
+    // Dengan v = (kecepatan maju) pada sumbu badan, komponen sentripetal pada frame sensor firmware ini:
+    //   ay_c = -gz * v / g   (belok kanan gz>0 -> gaya ke kanan / ay negatif)
+    //   az_c = +gy * v / g   (pull-up gy>0 -> gaya ke atas / az bertambah)
+    if (speed_hint_mps_ > 0.0f) {
+      const float v_over_g = speed_hint_mps_ / 9.80665f;
+      ay += gz_rad * v_over_g;
+      az -= gy_rad * v_over_g;
+    }
+
+    // Abaikan koreksi accelerometer jika besarnya jauh dari 1 g (manuver, getaran keras, belok tajam)
+    float acc_mag = sqrtf(ax * ax + ay * ay + az * az);
+    bool  acc_trusted = isfinite(acc_mag) && (fabsf(acc_mag - 1.0f) <= AHRS_ACC_MAX_ERR_G);
+    if (!acc_trusted) {
+      ax = 0.0f; ay = 0.0f; az = 0.0f; // Norma 0 -> Madgwick hanya integrasi gyro pada siklus ini
+    }
+
     // Jalankan sensor fusion Madgwick 6-DOF (Quaternion)
-    updateMadgwick6DOF(
-      state.gyro_roll_dps  * DEG_TO_RAD,
-      state.gyro_pitch_dps * DEG_TO_RAD,
-      state.gyro_yaw_dps   * DEG_TO_RAD,
-      ax, ay, az, dt
-    );
+    updateMadgwick6DOF(gx_rad, gy_rad, gz_rad, ax, ay, az, dt);
 
     // Konversi Quaternion (q0, q1, q2, q3) ke Euler Angles (Roll, Pitch, Yaw)
     float raw_roll = atan2f(2.0f * (q0_ * q1_ + q2_ * q3_), 1.0f - 2.0f * (q1_ * q1_ + q2_ * q2_)) * RAD_TO_DEG;
@@ -317,6 +388,7 @@ private:
   float gyro_bias_x_ = 0.0f;
   float gyro_bias_y_ = 0.0f;
   float gyro_bias_z_ = 0.0f;
+  uint8_t fail_count_ = 0; // Dipakai jalur I2C & SPI (sebelumnya hanya I2C -> build SPI/STM32 gagal)
 
   // Status Quaternion orientasi 3D (bebas Gimbal Lock untuk manuver & VTOL)
   float q0_ = 1.0f, q1_ = 0.0f, q2_ = 0.0f, q3_ = 0.0f;
@@ -343,7 +415,6 @@ private:
 #else
   uint8_t imu_i2c_addr_     = IMU_I2C_ADDR;
   bool    wire_initialized_ = false;
-  uint8_t fail_count_       = 0;
 
   bool probeAndWake() {
     uint8_t addr = 0x68;

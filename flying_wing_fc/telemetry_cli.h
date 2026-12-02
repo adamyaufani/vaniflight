@@ -58,6 +58,9 @@ public:
       #else
         Serial.println(F("TERHUBUNG (MPU6050 I2C OK)"));
       #endif
+      if (!imu.state.gyro_calibrated) {
+        Serial.println(F("   Kalibrasi Gyro: GAGAL (pesawat bergerak) -> ARM DIBLOKIR. Diamkan pesawat, FC mengulang otomatis."));
+      }
     } else {
       Serial.println(F("TIDAK TERDETEKSI (Cek SDA/SCL & Power)"));
     }
@@ -424,7 +427,7 @@ public:
         Serial.print(F(" ["));              Serial.print(rc.getModeName());
         Serial.print(F("] | "));
         if (rc.state.failsafe) {
-          char prearm_buf[48];
+          char prearm_buf[96];
           rc.formatArmBlockReason(prearm_buf, sizeof(prearm_buf));
           Serial.print(F("[NO RC SIGNAL | Scan:"));
           Serial.print(rc.getProtocolName());
@@ -435,7 +438,7 @@ public:
           Serial.print(F("] | BYPASS:"));
           Serial.println(rc.state.prearm_bypass ? F("ON") : F("OFF"));
         } else {
-          char prearm_buf[48];
+          char prearm_buf[96];
           rc.formatArmBlockReason(prearm_buf, sizeof(prearm_buf));
           Serial.print(F("SRV[L:"));
           Serial.print(mixer.out.servo_left_us);

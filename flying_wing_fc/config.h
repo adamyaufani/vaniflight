@@ -27,8 +27,8 @@
 #include <Arduino.h>
 
 // [Since v0.5.0 - 2026-10-26] Identitas Versi Firmware Resmi
-#define FW_VERSION_STR        "v0.5.0"
-#define FW_RELEASE_DATE       "2026-10-26"
+#define FW_VERSION_STR        "v0.5.1"
+#define FW_RELEASE_DATE       "2026-12-02"
 
 // ============================================================================
 // 1. PILIH JENIS RECEIVER RC YANG DIGUNAKAN
@@ -303,6 +303,29 @@
 #define ARM_SAFETY_MAX_THR_US 1080    // Throttle harus di bawah nilai ini agar bisa di-Arm
 #define ARM_MAX_TILT_DEG      35.0f   // Batas kemiringan maksimal saat Arming di mode stabilisasi (derajat)
 #define ARM_BYPASS_WINDOW_MS  2500UL  // Jendela waktu 2x jentik saklar Arm untuk bypass cepat GPS/Tilt di lapangan
+
+// Failsafe sinyal RC hilang (lihat rc_input.h):
+// - Pesawat ARMED + GPS/Home valid  -> RTH (terkunci sampai sinyal kembali)
+// - Pesawat ARMED tanpa GPS         -> tetap ARMED, motor mati, Mode ANGLE sayap datar (glide)
+// - Disarm otomatis hanya jika terdeteksi sudah diam di tanah (anti motor nyala saat crash)
+#define FAILSAFE_TIMEOUT_MS        500UL   // Tanpa frame RC valid selama ini -> failsafe
+#define FAILSAFE_LANDED_GYRO_DPS   4.0f    // Semua sumbu gyro di bawah ini = pesawat diam
+#define FAILSAFE_LANDED_MAX_KMH    7.0f    // Kecepatan GPS maksimal untuk dianggap diam (jika GPS fix)
+#define FAILSAFE_LANDED_MS         10000UL // Lama diam berturut-turut sebelum disarm otomatis
+
+// Kalibrasi Gyro (lihat imu.h): arming DITOLAK (flag GYRO_CAL) sampai kalibrasi sukses.
+// Jika gagal saat boot (pesawat tersenggol), FC otomatis mencoba lagi saat pesawat diam.
+#define GYRO_CAL_MAX_SPREAD_DPS    8.0f    // Batas variasi gyro peak-to-peak selama kalibrasi
+#define GYRO_CAL_SAMPLES           400     // Jumlah sampel (~0.8 detik @ 500 Hz)
+
+// Kompensasi Gaya Sentripetal pada AHRS (lihat imu.h):
+// Saat belok, accelerometer membaca gaya sentripetal sehingga filter "mengira" sayap datar.
+// Dikoreksi dengan a_sentripetal = laju_putar x kecepatan. Sumber kecepatan:
+// kecepatan GPS (jika fix & > batas minimum), atau asumsi kecepatan jelajah saat ARMED.
+#define AHRS_CENTRIP_MIN_SPEED_MPS 3.0f    // Di bawah ini kecepatan GPS dianggap tidak valid
+#define AHRS_CENTRIP_MAX_SPEED_MPS 45.0f   // Batas atas kecepatan yang dipakai kompensasi
+#define AHRS_ASSUMED_AIRSPEED_MPS  14.0f   // Perkiraan kecepatan jelajah wing (tanpa GPS)
+#define AHRS_ACC_MAX_ERR_G         0.20f   // Abaikan koreksi accelerometer jika |a| menyimpang > 0.2 g
 
 // ============================================================================
 // 6. KONFIGURASI TWIN-MOTOR DIFFERENTIAL THRUST (TAILSITTER / TWIN MOTOR)

@@ -19,6 +19,7 @@
 
 #include <Arduino.h>
 #include "config.h"
+#include "imu.h"
 #include "rc_input.h"
 #include "gps.h"
 #include "baro.h"
@@ -109,8 +110,15 @@ public:
     }
   }
 
-  void update(const RCState &rc, const GPSState &gps, const AutoTrimManager &autotrim) {
+  void update(const RCState &rc, const GPSState &gps, const IMUState &imu, const AutoTrimManager &autotrim) {
     uint32_t now = millis();
+
+    // 0. Kalibrasi gyro otomatis baru saja sukses (setelah gagal saat boot karena pesawat tersenggol)
+    if (imu.gyro_calibrated && !prev_gyro_cal_ && prev_gyro_cal_valid_) {
+      playSuccess();
+    }
+    prev_gyro_cal_       = imu.gyro_calibrated;
+    prev_gyro_cal_valid_ = true;
 
     // 1. Deteksi transisi GPS Home Locked pertama kali
     if (gps.home_set && !prev_home_set_) {
@@ -174,6 +182,8 @@ private:
   bool     prev_armed_           = false;
   bool     prev_autotrim_active_ = false;
   bool     prev_autotrim_done_   = false;
+  bool     prev_gyro_cal_        = false;
+  bool     prev_gyro_cal_valid_  = false;
 
   void startSequence(const BeepStep *seq, uint8_t count) {
     if (count == 0 || count > MAX_STEPS) return;

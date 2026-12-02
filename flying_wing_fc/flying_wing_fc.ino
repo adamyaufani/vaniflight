@@ -154,7 +154,16 @@ void loop() {
     baro.update();
   #endif
 
-  // 2. Baca sensor IMU (Gyro + Accel) & hitung sudut Roll/Pitch dengan filter Madgwick
+  // 2. Baca sensor IMU (Gyro + Accel) & hitung sudut Roll/Pitch dengan filter Madgwick.
+  //    Kecepatan untuk kompensasi sentripetal AHRS: kecepatan GPS jika fix, atau asumsi
+  //    kecepatan jelajah saat ARMED (estimasi kasar tetap jauh lebih baik daripada tanpa kompensasi).
+  float speed_hint_mps = 0.0f;
+  if (gps.state.fix_valid && (gps.state.speed_kmh / 3.6f) >= AHRS_CENTRIP_MIN_SPEED_MPS) {
+    speed_hint_mps = gps.state.speed_kmh / 3.6f;
+  } else if (rc.state.armed) {
+    speed_hint_mps = AHRS_ASSUMED_AIRSPEED_MPS;
+  }
+  imu.setSpeedHint(speed_hint_mps);
   imu.update(dt);
 
   // 3. Baca sinyal Receiver RC & evaluasi Pre-Arm Safety Check (menggunakan status GPS & IMU)
@@ -170,7 +179,7 @@ void loop() {
   mixer.update(pid.roll_cmd_us, pid.pitch_cmd_us, rc.state);
 
   // 7. Update Beeper Indikator Non-Blocking (GP15) & CLI Serial Monitor
-  beeper.update(rc.state, gps.state, autotrim);
+  beeper.update(rc.state, gps.state, imu.state, autotrim);
   cli.update(imu, rc, pid, mixer, autotrim, gps, baro, beeper, settings, dt_us);
 
   // 8. Update Indikator LED:

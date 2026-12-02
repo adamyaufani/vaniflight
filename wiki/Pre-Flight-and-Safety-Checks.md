@@ -62,7 +62,9 @@ Urutan pemeriksaan berikut wajib dilakukan secara berurutan (Tahap 1 hingga Taha
 
 ## Pemeriksaan Keamanan Sebelum Arming (*Pre-Arm Safety Check*)
 
-Sebelum mengizinkan transisi ke status **ARMED**, *firmware* mengevaluasi tujuh kondisi keamanan ([`flying_wing_fc/rc_input.h`](../flying_wing_fc/rc_input.h)). Status hasil pemeriksaan ditampilkan pada Web Configurator (`PREARM[...]`) dan ditandai dengan tiga bunyi *beep* pendek apabila permintaan *arming* ditolak.
+Sebelum mengizinkan transisi ke status **ARMED**, *firmware* mengevaluasi sembilan kondisi keamanan ([`flying_wing_fc/rc_input.h`](../flying_wing_fc/rc_input.h)). Status hasil pemeriksaan ditampilkan pada Web Configurator (`PREARM[...]`) dan ditandai dengan tiga bunyi *beep* pendek apabila permintaan *arming* ditolak.
+
+*Arming* bersifat *edge-triggered*: pesawat hanya ARMED tepat saat sakelar `SwB` dinaikkan (`OFF` $\to$ `ON`) dan semua syarat terpenuhi. Jika ditolak, pesawat **tidak akan arm sendiri** ketika syarat terpenuhi belakangan (misalnya GPS baru *lock* atau *throttle* baru diturunkan); turunkan sakelar `SwB` lalu naikkan kembali.
 
 | Kode Flag | Kondisi Penolakan *Arming* | Opsi *Bypass* |
 | :--- | :--- | :---: |
@@ -70,6 +72,8 @@ Sebelum mengizinkan transisi ke status **ARMED**, *firmware* mengevaluasi tujuh 
 | **`THR_HIGH`** | Posisi stik *throttle* belum berada pada batas bawah ($\ge 1080\text{ µs}$) | Tidak dapat di-*bypass* |
 | **`BOOT_SW`** | Sakelar *arm* (`SwB`) sudah aktif sejak daya dinyalakan (wajib diturunkan sekali ke posisi *disarm*) | Tidak dapat di-*bypass* |
 | **`RTH_SW`** | Sakelar `SwA` (`RTH`) dalam keadaan aktif di darat | Tidak dapat di-*bypass* |
+| **`ARM_SW_CYCLE`** | Permintaan *arming* sebelumnya ditolak dan sakelar `SwB` masih `ON` (wajib diturunkan lalu dinaikkan lagi) | Tidak dapat di-*bypass* |
+| **`GYRO_CAL`** | Kalibrasi gyro belum berhasil (pesawat bergerak saat *boot*). FC mengulang kalibrasi otomatis begitu pesawat diam dan berbunyi *beep* sukses | Tidak dapat di-*bypass* |
 | **`NO_IMU`** | Sensor IMU MPU-6050 tidak terdeteksi | Diizinkan otomatis pada `MODE_MANUAL` |
 | **`TILT`** | Kemiringan *roll* atau *pitch* melebihi $35^\circ$ pada mode stabilisasi | Dapat di-*bypass* |
 | **`NO_GPS`** | Penerima GPS belum memperoleh *3D fix* atau titik *Home* belum terkunci | Dapat di-*bypass* |
@@ -78,5 +82,19 @@ Sebelum mengizinkan transisi ke status **ARMED**, *firmware* mengevaluasi tujuh 
 Apabila pengujian dilakukan di dalam ruangan atau penerbangan hendak dilakukan tanpa menunggu kunci GPS:
 1. **Melalui Web Configurator atau CLI:** Tekan tombol **Bypass GPS/Tilt** pada tab *Setup* (atau kirim perintah `a` pada CLI), lalu simpan ke Flash dengan perintah `w` apabila ingin bersifat permanen.
 2. **Melalui Sakelar Pemancar di Lapangan:** Jika penolakan *arming* hanya disebabkan oleh `NO_GPS` atau `TILT` (sementara seluruh syarat wajib `NO_RC`, `THR_HIGH`, `BOOT_SW`, dan `RTH_SW` telah terpenuhi), gerakkan sakelar *arm* `SwB` (`ON` $\to$ `OFF` $\to$ `ON`) sebanyak dua kali dalam rentang waktu 2,5 detik untuk mengaktifkan *bypass* sementara pada sesi penerbangan tersebut.
+
+## Perilaku *Failsafe* (Sinyal Radio Hilang)
+
+*Failsafe* aktif apabila tidak ada *frame* RC valid selama `500 ms` ([`flying_wing_fc/rc_input.h`](../flying_wing_fc/rc_input.h)). Selama *failsafe*, seluruh input stik diabaikan dan dinetralkan.
+
+| Kondisi Saat Sinyal Hilang | Perilaku |
+| :--- | :--- |
+| **DISARMED** (di darat) | Tetap DISARMED, motor `1000 µs`. Setelah sinyal kembali, sakelar `SwB` wajib diturunkan sekali (`BOOT_SW`). |
+| **ARMED** + GPS *fix* & *Home* valid | Mode `RTH` dan **terkunci** sampai sinyal kembali. GPS yang sempat hilang di tengah jalan tidak menyebabkan *disarm* (pesawat *loiter* sambil menjaga ketinggian). |
+| **ARMED** tanpa GPS | Tetap ARMED, motor mati, mode `ANGLE` dengan sayap datar (*glide* turun terkendali). |
+| Sinyal kembali saat masih ARMED | Kendali pilot pulih seketika, tanpa perlu *re-arm*. |
+| Pesawat diam di tanah > `10 detik` saat *failsafe* ARMED | *Disarm* otomatis (gyro tenang dan, jika ada GPS *fix*, kecepatan < `7 km/jam`), agar motor jelajah RTH tidak terus berputar setelah mendarat atau *crash*. |
+
+> **Penting:** Atur *failsafe* pada pemancar/receiver FlySky ke mode **"No Pulses"/Off** atau nilai khusus. Jika receiver tetap mengirim nilai terakhir saat sinyal hilang, FC tidak dapat mendeteksi *failsafe*.
 
 Apabila sensor IMU mengalami kegagalan komunikasi saat pesawat sudah mengudara, sistem kendali otomatis beralih ke mode `MANUAL` agar pilot tetap memegang kendali langsung atas bidang elevon.

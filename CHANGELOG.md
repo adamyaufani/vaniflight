@@ -1,11 +1,29 @@
 # Changelog — VaniFlight (Autonomous Flying Wing Flight Controller)
 
 > **Dokumen:** `CHANGELOG.md`
-> **Versi Dokumen:** `v0.5.0`
+> **Versi Dokumen:** `v0.5.1`
 > **Sejak Versi:** `v0.1.0 (2026-10-18)`
-> **Terakhir Diperbarui:** `2026-10-26`
+> **Terakhir Diperbarui:** `2026-12-02`
 
 Semua perubahan penting pada arsitektur *firmware*, algoritma kendali, fitur keselamatan, dan dokumentasi dicatat di dokumen ini berdasarkan versi rilis.
+
+---
+
+## [`v0.5.1`] — 2026-12-02 (Perbaikan Keselamatan: Failsafe, Arming, Kalibrasi Gyro, & AHRS)
+
+### Diperbaiki (Kritis)
+- **Failsafe tanpa GPS tidak lagi DISARM di udara ([`rc_input.h`](flying_wing_fc/rc_input.h)):** Sebelumnya motor dimatikan dan mode jatuh ke `MANUAL` dengan stik tengah, lalu pilot wajib *re-arm* saat sinyal kembali. Kini pesawat tetap ARMED, motor mati, mode `ANGLE` sayap datar, dan kendali pulih seketika saat sinyal kembali.
+- **RTH *failsafe* terkunci ([`rc_input.h`](flying_wing_fc/rc_input.h)):** GPS yang sempat hilang (satelit < 4 saat belok) tidak lagi memicu *disarm* di tengah RTH. Gas/yaw/roll terakhir pilot tidak lagi ikut terbawa selama *failsafe*.
+- **Deteksi mendarat saat *failsafe*:** *Disarm* otomatis setelah pesawat diam > 10 detik (gyro + kecepatan GPS), mencegah motor RTH terus berputar setelah *crash*.
+- **Arming *edge-triggered* ([`rc_input.h`](flying_wing_fc/rc_input.h)):** Pesawat tidak lagi arm sendiri ketika syarat terpenuhi belakangan (GPS *lock*, pesawat didatarkan, *throttle* diturunkan) sementara sakelar Arm masih `ON`. Flag baru `ARM_SW_CYCLE`.
+- **Kalibrasi gyro wajib ([`imu.h`](flying_wing_fc/imu.h)):** Kegagalan kalibrasi saat *boot* tidak lagi diabaikan (bias 0). Flag baru `GYRO_CAL` memblokir *arming*, dan kalibrasi diulang otomatis (non-blocking) begitu pesawat diam, disertai bunyi *beep* sukses.
+- **Kompensasi gaya sentripetal AHRS ([`imu.h`](flying_wing_fc/imu.h)):** Saat *loiter*/belok, filter Madgwick sebelumnya menganggap sayap datar (simulasi: bank 20° terbaca ~1° setelah 60 detik), berisiko *spiral dive*. Kini dikoreksi dengan `ω × v` memakai kecepatan GPS, atau asumsi kecepatan jelajah saat ARMED (`AHRS_ASSUMED_AIRSPEED_MPS`). Koreksi accelerometer diabaikan jika |a| menyimpang > 0,2 g.
+- **Build STM32 (Omnibus F4) kembali bisa di-*compile*** (`fail_count_` dan *stub* `softwareEsp32Passthrough`).
+
+### Parameter Baru ([`config.h`](flying_wing_fc/config.h))
+- `FAILSAFE_TIMEOUT_MS`, `FAILSAFE_LANDED_GYRO_DPS`, `FAILSAFE_LANDED_MAX_KMH`, `FAILSAFE_LANDED_MS`
+- `GYRO_CAL_MAX_SPREAD_DPS`, `GYRO_CAL_SAMPLES`
+- `AHRS_CENTRIP_MIN_SPEED_MPS`, `AHRS_CENTRIP_MAX_SPEED_MPS`, `AHRS_ASSUMED_AIRSPEED_MPS`, `AHRS_ACC_MAX_ERR_G`
 
 ---
 

@@ -47,11 +47,14 @@ enum ArmBlockFlag : uint16_t {
   ARM_BLOCK_RTH_SW   = (1 << 3), // Wajib: Saklar RTH (SwA) sedang ON di darat
   ARM_BLOCK_NO_IMU   = (1 << 4), // Wajib (kecuali MANUAL): Sensor IMU MPU6050 terputus
   ARM_BLOCK_ANGLE    = (1 << 5), // Bypassable: Pesawat miring > 35 deg di mode stabilisasi
-  ARM_BLOCK_NO_GPS   = (1 << 6)  // Bypassable: GPS belum 3D Fix / Home belum terkunci
+  ARM_BLOCK_NO_GPS   = (1 << 6), // Bypassable: GPS belum 3D Fix / Home belum terkunci
+  ARM_BLOCK_GYRO_CAL = (1 << 7), // Wajib: Kalibrasi gyro belum sukses (pesawat bergerak saat boot)
+  ARM_BLOCK_ARM_SW   = (1 << 8)  // Wajib: Arm sempat ditolak -> turunkan saklar Arm (OFF) dulu, lalu ON lagi
 };
 
 static constexpr uint16_t ARM_HARD_SAFETY_MASK =
-  ARM_BLOCK_NO_RC | ARM_BLOCK_THROTTLE | ARM_BLOCK_BOOT_SW | ARM_BLOCK_RTH_SW | ARM_BLOCK_NO_IMU;
+  ARM_BLOCK_NO_RC | ARM_BLOCK_THROTTLE | ARM_BLOCK_BOOT_SW | ARM_BLOCK_RTH_SW | ARM_BLOCK_NO_IMU |
+  ARM_BLOCK_GYRO_CAL | ARM_BLOCK_ARM_SW;
 static constexpr uint16_t ARM_SOFT_BYPASS_MASK =
   ARM_BLOCK_ANGLE | ARM_BLOCK_NO_GPS;
 
@@ -286,6 +289,8 @@ public:
     if (got_frame) {
       state.bench_test_mode = false;
       state.failsafe = false;
+      failsafe_rth_latched_ = false;
+      landed_since_ms_      = 0;
 
       state.roll_us     = constrain(raw_ch_[0], 1000, 2000); // CH1: Roll
       state.pitch_us    = constrain(raw_ch_[1], 1000, 2000); // CH2: Pitch
@@ -298,36 +303,65 @@ public:
       state.autotrim_sw_us = constrain(raw_ch_[9], 1000, 2000); // CH10 (SwD 3-Pos): AutoTrim & Auto-Level Switch
 
       updateArmAndMode(gps_mgr.state, imu);
-    } else if (millis() - last_valid_ms_ > 500) {
+    } else if (millis() - last_valid_ms_ > FAILSAFE_TIMEOUT_MS) {
       state.failsafe = true;
-      arm_switch_seen_low_ = false;
-      prev_switch_wants_arm_ = false;
-      session_bypass_active_ = false;
 
-      // Auto-Detect SBUS <-> iBUS di GP1 saat belum terkunci sinyal (memudahkan gonta-ganti setting di OpenTX)
-      #if defined(ARDUINO_ARCH_RP2040) || defined(TARGET_RP2040)
-      if (!state.armed && (protocol == RC_PROTO_SBUS || protocol == RC_PROTO_IBUS)) {
-        if (millis() - last_autoscan_ms_ > 650) {
-          last_autoscan_ms_ = millis();
-          uint8_t next_proto = (protocol == RC_PROTO_SBUS) ? RC_PROTO_IBUS : RC_PROTO_SBUS;
-          begin(next_proto);
+      // Semua stik ke posisi netral & gas pilot diabaikan selama failsafe
+      // (mencegah gas/yaw/roll terakhir sebelum sinyal hilang ikut "terkunci").
+      state.roll_us     = 1500;
+      state.pitch_us    = 1500;
+      state.yaw_us      = 1500;
+      state.throttle_us = MOTOR_DISARMED_US;
+
+      if (state.armed) {
+        // ===== FAILSAFE DI UDARA: pesawat TETAP ARMED agar kendali pulih seketika saat sinyal kembali =====
+        // RTH hanya dimulai jika GPS & Home valid. Setelah masuk RTH, status DIKUNCI sampai sinyal
+        // kembali: GPS yang sempat hilang (satelit < 4 saat belok) TIDAK BOLEH menyebabkan disarm.
+        // pid.h sudah menangani RTH tanpa GPS (loiter melingkar + jaga ketinggian via baro).
+        if (!failsafe_rth_latched_ && !state.bench_test_mode && gps_mgr.state.home_set &&
+            gps_mgr.state.fix_valid && gps_mgr.state.course_valid) {
+          failsafe_rth_latched_ = true;
+        }
+        // Tanpa GPS: Mode ANGLE sayap datar + motor mati (glide turun terkendali).
+        // (Jika IMU putus, pid.h otomatis fallback ke passthrough dengan stik netral.)
+        state.mode = failsafe_rth_latched_ ? MODE_RTH : MODE_ANGLE;
+
+        // Deteksi sudah mendarat / crash: gyro diam (dan GPS menunjukkan tidak bergerak jika ada fix)
+        // selama FAILSAFE_LANDED_MS -> disarm agar motor (cruise RTH) tidak terus berputar di tanah.
+        if (isLandedStill(gps_mgr.state, imu)) {
+          if (landed_since_ms_ == 0) {
+            landed_since_ms_ = millis();
+          } else if (millis() - landed_since_ms_ > FAILSAFE_LANDED_MS) {
+            state.armed           = false;
+            failsafe_rth_latched_ = false;
+            landed_since_ms_      = 0;
+          }
+        } else {
+          landed_since_ms_ = 0;
         }
       }
-      #endif
 
-      // KEAMANAN TINGKAT TINGGI (FAILSAFE):
-      // RTH otomatis hanya boleh aktif jika pesawat MEMANG SUDAH ARMED di udara sebelum hilang sinyal!
-      // Jika remote mati saat pesawat di darat (Disarmed), pesawat WAJIB TETAP DISARMED (Motor MATI 1000 us)!
-      if (state.armed && !state.bench_test_mode && gps_mgr.state.home_set && gps_mgr.state.fix_valid && gps_mgr.state.course_valid) {
-        state.mode = MODE_RTH;
-        // Tetap armed untuk navigasi otonom terbang pulang ke Home
-      } else {
-        // Safe Disarm & Level glide passthrough
-        state.mode        = MODE_MANUAL;
-        state.roll_us     = 1500;
-        state.pitch_us    = 1500;
-        state.armed       = false;
-        state.throttle_us = MOTOR_DISARMED_US;
+      if (!state.armed) {
+        // ===== FAILSAFE DI DARAT (DISARMED): WAJIB TETAP DISARMED, motor 1000 us =====
+        // Saat sinyal kembali, pilot wajib menurunkan saklar Arm dulu (BOOT_SW) sebelum bisa Arm lagi.
+        arm_switch_seen_low_   = false;
+        prev_switch_wants_arm_ = false;
+        session_bypass_active_ = false;
+        arm_sw_cycle_required_ = false;
+        failsafe_rth_latched_  = false;
+        state.mode             = MODE_ANGLE; // Servo menahan sayap datar (atau netral jika IMU putus)
+
+        // Auto-Detect SBUS <-> iBUS di GP1 saat belum terkunci sinyal (memudahkan gonta-ganti setting di OpenTX)
+        // Hanya saat DISARMED: saat failsafe di udara protokol TIDAK diganti agar sinyal cepat pulih.
+        #if defined(ARDUINO_ARCH_RP2040) || defined(TARGET_RP2040)
+        if (protocol == RC_PROTO_SBUS || protocol == RC_PROTO_IBUS) {
+          if (millis() - last_autoscan_ms_ > 650) {
+            last_autoscan_ms_ = millis();
+            uint8_t next_proto = (protocol == RC_PROTO_SBUS) ? RC_PROTO_IBUS : RC_PROTO_SBUS;
+            begin(next_proto);
+          }
+        }
+        #endif
       }
       state.prearm_bypass = prearm_bypass;
       state.arm_block_flags = computeArmBlockFlags(gps_mgr.state, imu, prearm_bypass);
@@ -361,7 +395,9 @@ public:
     if (state.arm_block_flags & ARM_BLOCK_THROTTLE) appendFlag("THR_HIGH");
     if (state.arm_block_flags & ARM_BLOCK_BOOT_SW)  appendFlag("BOOT_SW");
     if (state.arm_block_flags & ARM_BLOCK_RTH_SW)   appendFlag("RTH_SW");
+    if (state.arm_block_flags & ARM_BLOCK_ARM_SW)   appendFlag("ARM_SW_CYCLE");
     if (state.arm_block_flags & ARM_BLOCK_NO_IMU)   appendFlag("NO_IMU");
+    if (state.arm_block_flags & ARM_BLOCK_GYRO_CAL) appendFlag("GYRO_CAL");
     if (state.arm_block_flags & ARM_BLOCK_ANGLE)    appendFlag("TILT");
     if (state.arm_block_flags & ARM_BLOCK_NO_GPS)   appendFlag("NO_GPS");
   }
@@ -392,6 +428,9 @@ private:
   bool       arm_switch_seen_low_   = false;
   bool       prev_switch_wants_arm_ = false;
   bool       session_bypass_active_ = false;
+  bool       arm_sw_cycle_required_ = false; // Arm ditolak -> wajib OFF dulu sebelum mencoba lagi
+  bool       failsafe_rth_latched_  = false; // RTH failsafe terkunci sampai sinyal RC kembali
+  uint32_t   landed_since_ms_       = 0;     // Awal periode "diam di tanah" saat failsafe ARMED
   uint16_t   raw_ch_[10]            = {1500, 1500, 1000, 1500, 1000, 1000, 1000, 1000, 1000, 1000};
   uint32_t   last_valid_ms_         = 0;
   uint32_t   last_autoscan_ms_      = 0;
@@ -410,8 +449,10 @@ private:
     if (state.failsafe)                        flags |= ARM_BLOCK_NO_RC;
     if (state.throttle_us >= ARM_SAFETY_MAX_THR_US) flags |= ARM_BLOCK_THROTTLE;
     if (!arm_switch_seen_low_)                 flags |= ARM_BLOCK_BOOT_SW;
+    if (arm_sw_cycle_required_)                flags |= ARM_BLOCK_ARM_SW;
     if (state.rth_sw_us > 1700)                flags |= ARM_BLOCK_RTH_SW;
     if (!imu.connected && state.mode != MODE_MANUAL) flags |= ARM_BLOCK_NO_IMU;
+    if (imu.connected && !imu.gyro_calibrated) flags |= ARM_BLOCK_GYRO_CAL;
 
     // 2. Syarat Tambahan (BISA di-bypass lewat Configurator/CLI [a] atau 2x jentik saklar Arm)
     if (!bypass_soft) {
@@ -445,6 +486,7 @@ private:
       arm_switch_seen_low_   = true;
       state.armed            = false;
       session_bypass_active_ = false;
+      arm_sw_cycle_required_ = false;
     }
 
     bool rising_edge = (switch_wants_arm && !prev_switch_wants_arm_);
@@ -470,18 +512,33 @@ private:
     state.prearm_bypass = (prearm_bypass || session_bypass_active_);
     uint16_t active_flags = computeArmBlockFlags(gps, imu, state.prearm_bypass);
 
-    if (switch_wants_arm && !state.armed) {
-      if (active_flags == ARM_OK) {
-        state.armed = true;
+    // ARMING EDGE-TRIGGERED: Arm HANYA terjadi tepat saat saklar dinaikkan (OFF -> ON) dan semua syarat OK.
+    // Jika ditolak, pesawat TIDAK BOLEH arm sendiri ketika syarat terpenuhi belakangan (GPS lock,
+    // pesawat didatarkan, gas diturunkan) -> pilot wajib turunkan saklar Arm dulu lalu naikkan lagi.
+    if (!state.armed) {
+      if (rising_edge && active_flags == ARM_OK) {
+        state.armed           = true;
         state.arm_block_flags = ARM_OK;
       } else {
+        if (rising_edge) {
+          arm_sw_cycle_required_ = true;
+          active_flags |= ARM_BLOCK_ARM_SW;
+        }
         state.arm_block_flags = active_flags;
       }
-    } else if (!state.armed) {
-      state.arm_block_flags = active_flags;
     } else {
       state.arm_block_flags = ARM_OK;
     }
+  }
+
+  // Pesawat dianggap diam di tanah: gyro tenang di semua sumbu, dan (jika GPS fix) kecepatan hampir nol.
+  bool isLandedStill(const GPSState &gps, const IMUState &imu) const {
+    if (!imu.connected) return false; // Tanpa IMU tidak bisa memastikan -> jangan disarm otomatis
+    bool gyro_still = (fabsf(imu.gyro_roll_dps)  < FAILSAFE_LANDED_GYRO_DPS) &&
+                      (fabsf(imu.gyro_pitch_dps) < FAILSAFE_LANDED_GYRO_DPS) &&
+                      (fabsf(imu.gyro_yaw_dps)   < FAILSAFE_LANDED_GYRO_DPS);
+    bool gps_still  = !gps.fix_valid || (gps.speed_kmh < FAILSAFE_LANDED_MAX_KMH);
+    return gyro_still && gps_still;
   }
 
   bool parseIBUSByte(PortParser &p, uint8_t b, uint32_t now_us) {
