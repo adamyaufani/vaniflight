@@ -62,5 +62,6 @@ nav:
       - 6. Pemecahan Masalah & FAQ: Troubleshooting-and-FAQ.md
   - Proyek:
       - Changelog: CHANGELOG.md
+      - Hasil Review Kode: Code-Review.md
       - Roadmap: ROADMAP.md
   - Web Configurator (3D): https://adamyaufani.github.io/vaniflight/configurator/

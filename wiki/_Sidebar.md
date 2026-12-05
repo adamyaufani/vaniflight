@@ -7,6 +7,7 @@
 * **[4. Pengaturan Radio dan OpenI6X](Radio-and-OpenTX-Setup.md)**
 * **[5. Pengecekan Pra-Terbang dan Keamanan](Pre-Flight-and-Safety-Checks.md)**
 * **[6. Pemecahan Masalah dan FAQ](Troubleshooting-and-FAQ.md)**
+* **[Hasil Review Kode Firmware](Code-Review.md)**
 
 ---
 *Dokumen Terkait:*
